@@ -61,7 +61,6 @@ if [ "${CURRENT_SPEC}" != "${DESIRED_SPEC}" ] || [ "${CONTAINER_STATUS}" = "rest
     --cpus "${SANDBOX_CPUS}" \
     --pids-limit "${SANDBOX_PIDS_LIMIT}" \
     --cap-drop ALL \
-    --security-opt no-new-privileges:true \
     --tmpfs "/tmp:rw,nosuid,nodev,size=${SANDBOX_TMPFS_SIZE}" \
     --log-opt max-size=10m \
     --log-opt max-file=2 \

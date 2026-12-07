@@ -31,7 +31,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 RUN useradd -m -u 1000 -s /bin/bash agent \
  && mkdir -p /workspace \
- && chown -R agent:agent /workspace /home/agent
+ && chown -R agent:agent /workspace /home/agent \
+ && find / -xdev -perm /6000 -type f -exec chmod a-s {} + 2>/dev/null || true
 
 USER agent
 WORKDIR /workspace
