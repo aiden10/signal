@@ -36,4 +36,4 @@ RUN useradd -m -u 1000 -s /bin/bash agent \
 USER agent
 WORKDIR /workspace
 
-CMD ["sleep", "infinity"]
+CMD ["sh", "-c", "trap 'exit 0' TERM INT; while true; do sleep 3600 & wait $!; done"]
