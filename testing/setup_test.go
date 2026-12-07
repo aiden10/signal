@@ -93,10 +93,11 @@ func newTestSuite(t *testing.T) *TestSuite {
     settings := handlers.NewSettingsHandler(database)
     allowlist := handlers.NewAllowlistHandler(database, phone)
     llmProvider, err := llm.NewLLMProvider(ctx, llm.Config{
-        GeminiAPIKey:   os.Getenv("GEMINI_API_KEY"),
-        ChatModel:      os.Getenv("GEMINI_MODEL"),
-        EmbeddingModel: os.Getenv("EMBEDDING_MODEL"),
-        ThinkingLevel:  os.Getenv("GEMINI_THINKING_LEVEL"),
+        GeminiAPIKey:  os.Getenv("GEMINI_API_KEY"),
+        ChatModel:     os.Getenv("GEMINI_MODEL"),
+        ThinkingLevel: os.Getenv("GEMINI_THINKING_LEVEL"),
+        Memory:        database,
+        Usage:         database,
     })
     
     if err != nil {

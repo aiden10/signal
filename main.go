@@ -51,6 +51,18 @@ func envInt(key string, fallback int) int {
 	return val
 }
 
+func envFloat(key string, fallback float64) float64 {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return fallback
+	}
+	val, err := strconv.ParseFloat(raw, 64)
+	if err != nil {
+		return fallback
+	}
+	return val
+}
+
 func envBool(key string, fallback bool) bool {
 	raw := strings.ToLower(strings.TrimSpace(os.Getenv(key)))
 	if raw == "" {
@@ -82,6 +94,14 @@ func main() {
 		logger.Fatal("SERVER_URL is required")
 	}
 
+	database, err := db.NewDatabase("memory.db")
+	if err != nil {
+		log.Fatal("Failed to open database: ", err)
+	}
+	if err := database.Migrate(); err != nil {
+		log.Fatal("Failed to migrate database: ", err)
+	}
+
 	var sb sandbox.Runner
 	if envBool("SANDBOX_ENABLED", true) {
 		timeoutSec := envInt("SANDBOX_COMMAND_TIMEOUT", int(sandbox.DefaultCommandTimeout/time.Second))
@@ -97,26 +117,22 @@ func main() {
 
 	ctx := context.Background()
 	llmProvider, err := llm.NewLLMProvider(ctx, llm.Config{
-		GeminiAPIKey:   os.Getenv("GEMINI_API_KEY"),
-		ChatModel:      os.Getenv("GEMINI_MODEL"),
-		EmbeddingModel: os.Getenv("EMBEDDING_MODEL"),
-		ThinkingLevel:  os.Getenv("GEMINI_THINKING_LEVEL"),
-		MaxAgentSteps:  envInt("AGENT_MAX_STEPS", llm.DefaultMaxAgentSteps),
-		Sandbox:        sb,
+		GeminiAPIKey:  os.Getenv("GEMINI_API_KEY"),
+		ChatModel:     os.Getenv("GEMINI_MODEL"),
+		ThinkingLevel: os.Getenv("GEMINI_THINKING_LEVEL"),
+		MaxAgentSteps: envInt("AGENT_MAX_STEPS", llm.DefaultMaxAgentSteps),
+		Sandbox:       sb,
+		Memory:        database,
+		Usage:         database,
 	})
 	if err != nil {
 		logger.Fatal(err)
 	}
 
-	database, err := db.NewDatabase("memory.db")
-	if err != nil {
-		log.Fatal("Failed to open database: ", err)
-	}
-	if err := database.Migrate(); err != nil {
-		log.Fatal("Failed to migrate database: ", err)
-	}
-
 	history := handlers.NewHistoryHandler(database)
+	if budget := envFloat("MONTHLY_BUDGET_USD", handlers.DefaultMonthlyBudgetUSD); budget > 0 {
+		history.SetDefaultMonthlyBudget(budget)
+	}
 	settings := handlers.NewSettingsHandler(database)
 	allowlist := handlers.NewAllowlistHandler(database, phone)
 	sender := models.NewSignalClient(serverURL, phone, targetGroup, logger)

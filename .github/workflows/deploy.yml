@@ -23,7 +23,7 @@ jobs:
         with:
           go-version-file: go.mod
       - name: Run offline unit tests
-        run: go test -count=1 ./handlers ./llm ./models ./sandbox
+        run: go test -count=1 ./db ./handlers ./llm ./models ./sandbox
 
   deploy:
     needs: test

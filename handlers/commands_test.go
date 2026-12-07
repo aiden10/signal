@@ -251,6 +251,67 @@ func TestAgentLogCommand(t *testing.T) {
 	}
 }
 
+func TestMemoryAndBudgetCommands(t *testing.T) {
+	handler, sender, _, _, _ := newCommandTestHandler(t)
+
+	// Empty memory message
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/memory", true)
+	if !strings.Contains(sender.messages[len(sender.messages)-1], "empty") {
+		t.Errorf("expected empty memory notice, got %q", sender.messages[len(sender.messages)-1])
+	}
+
+	// Non-allowed user cannot add or clear memory
+	_ = handler.HandleDataMessage("group", "+16475559999", "/memory add Secret", true)
+	if !strings.Contains(sender.messages[len(sender.messages)-1], "not on the agent allowlist") {
+		t.Errorf("expected allowlist denial, got %q", sender.messages[len(sender.messages)-1])
+	}
+
+	// Admin adds fact and reads it back
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/memory add Aiden likes espresso", true)
+	_ = handler.HandleDataMessage("group", "+16475559999", "/memory", true)
+	if !strings.Contains(sender.messages[len(sender.messages)-1], "Aiden likes espresso") {
+		t.Errorf("expected saved fact in /memory, got %q", sender.messages[len(sender.messages)-1])
+	}
+
+	// Admin clears memory
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/memory clear", true)
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/memory", true)
+	if !strings.Contains(sender.messages[len(sender.messages)-1], "empty") {
+		t.Errorf("expected empty memory after clear, got %q", sender.messages[len(sender.messages)-1])
+	}
+
+	// Budget tracking & calibration
+	_ = handler.History.database.InsertAPIUsage(models.APIUsage{
+		Model:          "gemini-4-hydrogen",
+		InputTokens:    100_000,
+		CachedTokens:   20_000,
+		OutputTokens:   10_000,
+		ThoughtsTokens: 4_000,
+		CostUSD:        0.25,
+	})
+
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/budget", true)
+	budgetOut := sender.messages[len(sender.messages)-1]
+	if !strings.Contains(budgetOut, "$0.2500 / $10.00") || !strings.Contains(budgetOut, "$9.7500") {
+		t.Errorf("unexpected /budget output: %q", budgetOut)
+	}
+
+	// Calibrate spend to $1.50 and verify remaining updates
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/budget set-spent 1.50", true)
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/budget", true)
+	calibrated := sender.messages[len(sender.messages)-1]
+	if !strings.Contains(calibrated, "$1.5000 / $10.00") || !strings.Contains(calibrated, "$8.5000") {
+		t.Errorf("unexpected calibrated /budget output: %q", calibrated)
+	}
+
+	// Update limit to $20
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/budget limit 20", true)
+	_ = handler.HandleDataMessage("group", testAdminPhone, "/budget", true)
+	if !strings.Contains(sender.messages[len(sender.messages)-1], "/ $20.00") {
+		t.Errorf("expected updated $20.00 limit, got %q", sender.messages[len(sender.messages)-1])
+	}
+}
+
 func TestHistoryCommandUpdatesSettings(t *testing.T) {
 	handler, sender, settings, _, _ := newCommandTestHandler(t)
 
@@ -285,15 +346,15 @@ func TestSystemPromptCommandUpdatesSettings(t *testing.T) {
 func TestInvalidLimitDoesNotChangeSettings(t *testing.T) {
 	handler, sender, settings, _, _ := newCommandTestHandler(t)
 
-	for _, text := range []string{"/history nope", "/history -1", "/relevant 999"} {
+	for _, text := range []string{"/history nope", "/history -1", "/history 999"} {
 		if err := handler.HandleDataMessage("group", "Alice", text, true); err != nil {
 			t.Fatalf("HandleDataMessage failed: %v", err)
 		}
 	}
 
 	got := settings.Get("group")
-	if got.HistoryLimit != DefaultHistoryLimit || got.RelevantLimit != DefaultRelevantLimit {
-		t.Errorf("limits changed to history=%d relevant=%d, want defaults", got.HistoryLimit, got.RelevantLimit)
+	if got.HistoryLimit != DefaultHistoryLimit {
+		t.Errorf("history limit changed to %d, want default %d", got.HistoryLimit, DefaultHistoryLimit)
 	}
 	if len(sender.messages) != 3 {
 		t.Fatalf("sent %d messages, want 3", len(sender.messages))

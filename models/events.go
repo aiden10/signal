@@ -77,6 +77,34 @@ type Message struct {
     Text   string
 }
 
+type StoredMessage struct {
+    ID        int
+    Author    string
+    Text      string
+    CreatedAt string
+}
+
+type APIUsage struct {
+    YearMonth      string
+    Model          string
+    InputTokens    int64
+    CachedTokens   int64
+    OutputTokens   int64
+    ThoughtsTokens int64
+    CostUSD        float64
+}
+
+type MonthlyUsageSummary struct {
+    YearMonth      string
+    CallCount      int
+    InputTokens    int64
+    CachedTokens   int64
+    OutputTokens   int64
+    ThoughtsTokens int64
+    CostUSD        float64
+    Models         []string
+}
+
 type Image struct {
     ContentType string
     Data        []byte

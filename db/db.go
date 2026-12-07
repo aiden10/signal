@@ -1,11 +1,12 @@
 package db
 
 import (
-    "database/sql"
+	"database/sql"
 	"encoding/binary"
-    "math"
-	"time"
 	"log"
+	"math"
+	"strings"
+	"time"
 
 	"signal/models"
 
@@ -123,6 +124,44 @@ func (db *Database) Migrate() error {
             created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
     `)
+    if err != nil {
+        return err
+    }
+
+    _, err = db.conn.Exec(`
+        CREATE TABLE IF NOT EXISTS group_memory (
+            group_id TEXT PRIMARY KEY,
+            content TEXT NOT NULL DEFAULT '',
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    `)
+    if err != nil {
+        return err
+    }
+
+    _, err = db.conn.Exec(`
+        CREATE TABLE IF NOT EXISTS api_usage (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            year_month TEXT NOT NULL,
+            model TEXT NOT NULL,
+            input_tokens INTEGER NOT NULL DEFAULT 0,
+            cached_tokens INTEGER NOT NULL DEFAULT 0,
+            output_tokens INTEGER NOT NULL DEFAULT 0,
+            thoughts_tokens INTEGER NOT NULL DEFAULT 0,
+            cost_usd REAL NOT NULL DEFAULT 0,
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    `)
+    if err != nil {
+        return err
+    }
+
+    _, err = db.conn.Exec(`CREATE INDEX IF NOT EXISTS idx_memory_group_id ON memory (group_id, id)`)
+    if err != nil {
+        return err
+    }
+
+    _, err = db.conn.Exec(`CREATE INDEX IF NOT EXISTS idx_api_usage_month ON api_usage (year_month)`)
     return err
 }
 
@@ -131,15 +170,22 @@ func (db *Database) Close() error {
 }
 
 func (db *Database) InsertMemory(groupId, author, content string, vector []float32) error {
-    blob := float32SliceToBytes(vector)
+    var blob []byte
+    if len(vector) > 0 {
+        blob = float32SliceToBytes(vector)
+    }
     _, err := db.conn.Exec(
         "INSERT INTO memory (group_id, author, content, vector, created_at) VALUES (?, ?, ?, ?, ?)",
-        groupId, author, content, blob, time.Now(),
+        groupId, author, content, blob, time.Now().UTC(),
     )
-	if err != nil {
+    if err != nil {
         log.Printf("Error creating record: %v", err)
     }
     return err
+}
+
+func (db *Database) InsertMessage(groupId, author, content string) error {
+    return db.InsertMemory(groupId, author, content, nil)
 }
 
 func float32SliceToBytes(v []float32) []byte {
@@ -288,7 +334,7 @@ func (db *Database) GetMessageAttachments(groupId string, timestamp int64) ([]mo
 
 func (db *Database) GetRecentMessages(groupId string, n int) []models.Message {
     rows, err := db.conn.Query(
-        "SELECT author, content FROM memory WHERE group_id = ? ORDER BY created_at DESC LIMIT ?",
+        "SELECT author, content FROM memory WHERE group_id = ? ORDER BY id DESC LIMIT ?",
         groupId, n,
     )
     if err != nil {
@@ -308,6 +354,236 @@ func (db *Database) GetRecentMessages(groupId string, n int) []models.Message {
         messages = append([]models.Message{m}, messages...)
     }
     return messages
+}
+
+func (db *Database) SearchMessages(groupId, query, author string, limit int) ([]models.StoredMessage, error) {
+    if limit <= 0 {
+        limit = 20
+    }
+    if limit > 50 {
+        limit = 50
+    }
+
+    var clauses []string
+    var args []any
+    clauses = append(clauses, "group_id = ?")
+    args = append(args, groupId)
+
+    for _, term := range strings.Fields(strings.ToLower(strings.TrimSpace(query))) {
+        clauses = append(clauses, "LOWER(content) LIKE ?")
+        args = append(args, "%"+term+"%")
+    }
+
+    if author = strings.TrimSpace(author); author != "" {
+        clauses = append(clauses, "LOWER(author) LIKE ?")
+        args = append(args, "%"+strings.ToLower(author)+"%")
+    }
+
+    args = append(args, limit)
+    sqlQuery := "SELECT id, author, content, created_at FROM memory WHERE " +
+        strings.Join(clauses, " AND ") +
+        " ORDER BY id DESC LIMIT ?"
+
+    rows, err := db.conn.Query(sqlQuery, args...)
+    if err != nil {
+        return nil, err
+    }
+    defer rows.Close()
+
+    var results []models.StoredMessage
+    for rows.Next() {
+        var m models.StoredMessage
+        var created time.Time
+        if err := rows.Scan(&m.ID, &m.Author, &m.Text, &created); err != nil {
+            return nil, err
+        }
+        m.CreatedAt = created.UTC().Format("2006-01-02 15:04 UTC")
+        results = append([]models.StoredMessage{m}, results...)
+    }
+    return results, rows.Err()
+}
+
+func (db *Database) GetMessagesAround(groupId string, centerID, before, after int) ([]models.StoredMessage, error) {
+    if before < 0 {
+        before = 0
+    }
+    if before > 25 {
+        before = 25
+    }
+    if after < 0 {
+        after = 0
+    }
+    if after > 25 {
+        after = 25
+    }
+
+    var results []models.StoredMessage
+
+    if before > 0 {
+        rows, err := db.conn.Query(`
+            SELECT id, author, content, created_at
+            FROM memory
+            WHERE group_id = ? AND id < ?
+            ORDER BY id DESC
+            LIMIT ?
+        `, groupId, centerID, before)
+        if err != nil {
+            return nil, err
+        }
+        var prev []models.StoredMessage
+        for rows.Next() {
+            var m models.StoredMessage
+            var created time.Time
+            if err := rows.Scan(&m.ID, &m.Author, &m.Text, &created); err != nil {
+                rows.Close()
+                return nil, err
+            }
+            m.CreatedAt = created.UTC().Format("2006-01-02 15:04 UTC")
+            prev = append([]models.StoredMessage{m}, prev...)
+        }
+        if err := rows.Err(); err != nil {
+            rows.Close()
+            return nil, err
+        }
+        rows.Close()
+        results = append(results, prev...)
+    }
+
+    rows, err := db.conn.Query(`
+        SELECT id, author, content, created_at
+        FROM memory
+        WHERE group_id = ? AND id >= ?
+        ORDER BY id ASC
+        LIMIT ?
+    `, groupId, centerID, after+1)
+    if err != nil {
+        return nil, err
+    }
+    defer rows.Close()
+
+    for rows.Next() {
+        var m models.StoredMessage
+        var created time.Time
+        if err := rows.Scan(&m.ID, &m.Author, &m.Text, &created); err != nil {
+            return nil, err
+        }
+        m.CreatedAt = created.UTC().Format("2006-01-02 15:04 UTC")
+        results = append(results, m)
+    }
+    return results, rows.Err()
+}
+
+func (db *Database) GetGroupMemory(groupId string) (string, error) {
+    var content string
+    err := db.conn.QueryRow(
+        "SELECT content FROM group_memory WHERE group_id = ?",
+        groupId,
+    ).Scan(&content)
+    if err == sql.ErrNoRows {
+        return "", nil
+    }
+    if err != nil {
+        return "", err
+    }
+    return content, nil
+}
+
+func (db *Database) SetGroupMemory(groupId, content string) error {
+    _, err := db.conn.Exec(`
+        INSERT INTO group_memory (group_id, content, updated_at) VALUES (?, ?, ?)
+        ON CONFLICT(group_id) DO UPDATE SET content = excluded.content, updated_at = excluded.updated_at
+    `, groupId, content, time.Now().UTC())
+    if err != nil {
+        log.Printf("Error saving group memory: %v", err)
+    }
+    return err
+}
+
+func (db *Database) AppendGroupMemory(groupId, addition string) (string, error) {
+    addition = strings.TrimSpace(addition)
+    if addition == "" {
+        return db.GetGroupMemory(groupId)
+    }
+
+    existing, err := db.GetGroupMemory(groupId)
+    if err != nil {
+        return "", err
+    }
+
+    var updated string
+    if strings.TrimSpace(existing) == "" {
+        updated = addition
+    } else {
+        updated = strings.TrimRight(existing, "\n") + "\n" + addition
+    }
+
+    if err := db.SetGroupMemory(groupId, updated); err != nil {
+        return "", err
+    }
+    return updated, nil
+}
+
+func (db *Database) InsertAPIUsage(entry models.APIUsage) error {
+    yearMonth := strings.TrimSpace(entry.YearMonth)
+    if yearMonth == "" {
+        yearMonth = time.Now().UTC().Format("2006-01")
+    }
+    _, err := db.conn.Exec(`
+        INSERT INTO api_usage
+            (year_month, model, input_tokens, cached_tokens, output_tokens, thoughts_tokens, cost_usd, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    `, yearMonth, entry.Model, entry.InputTokens, entry.CachedTokens, entry.OutputTokens, entry.ThoughtsTokens, entry.CostUSD, time.Now().UTC())
+    if err != nil {
+        log.Printf("Error recording API usage: %v", err)
+    }
+    return err
+}
+
+func (db *Database) GetMonthlyAPIUsage(yearMonth string) (models.MonthlyUsageSummary, error) {
+    if strings.TrimSpace(yearMonth) == "" {
+        yearMonth = time.Now().UTC().Format("2006-01")
+    }
+    summary := models.MonthlyUsageSummary{YearMonth: yearMonth}
+
+    err := db.conn.QueryRow(`
+        SELECT
+            COUNT(*),
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(cached_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(thoughts_tokens), 0),
+            COALESCE(SUM(cost_usd), 0)
+        FROM api_usage
+        WHERE year_month = ?
+    `, yearMonth).Scan(
+        &summary.CallCount,
+        &summary.InputTokens,
+        &summary.CachedTokens,
+        &summary.OutputTokens,
+        &summary.ThoughtsTokens,
+        &summary.CostUSD,
+    )
+    if err != nil {
+        return summary, err
+    }
+
+    rows, err := db.conn.Query(
+        "SELECT DISTINCT model FROM api_usage WHERE year_month = ? ORDER BY model ASC",
+        yearMonth,
+    )
+    if err != nil {
+        return summary, err
+    }
+    defer rows.Close()
+
+    for rows.Next() {
+        var model string
+        if err := rows.Scan(&model); err != nil {
+            return summary, err
+        }
+        summary.Models = append(summary.Models, model)
+    }
+    return summary, rows.Err()
 }
 
 func (db *Database) AddAllowedUser(phone, addedBy string) error {
