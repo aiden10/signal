@@ -24,13 +24,26 @@ type Memory struct {
 	CreatedAt time.Time
 }
 
+type AgentLogEntry struct {
+    ID        int
+    GroupID   string
+    Sender    string
+    Prompt    string
+    Trace     string
+    CreatedAt time.Time
+}
+
 func NewDatabase(path string) (*Database, error) {
     conn, err := sql.Open("sqlite", path)
     if err != nil {
         return nil, err
     }
+    conn.SetMaxOpenConns(1)
     if err := conn.Ping(); err != nil {
         return nil, err
+    }
+    if _, err := conn.Exec(`PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;`); err != nil {
+        log.Printf("Warning: failed to configure sqlite pragmas: %v", err)
     }
     return &Database{conn: conn}, nil
 }
@@ -83,6 +96,31 @@ func (db *Database) Migrate() error {
             filename TEXT NOT NULL DEFAULT '',
             size INTEGER NOT NULL DEFAULT 0,
             PRIMARY KEY (group_id, message_timestamp, attachment_id)
+        )
+    `)
+    if err != nil {
+        return err
+    }
+
+    _, err = db.conn.Exec(`
+        CREATE TABLE IF NOT EXISTS allowed_users (
+            phone TEXT PRIMARY KEY,
+            added_by TEXT NOT NULL DEFAULT '',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+        )
+    `)
+    if err != nil {
+        return err
+    }
+
+    _, err = db.conn.Exec(`
+        CREATE TABLE IF NOT EXISTS agent_logs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            group_id TEXT NOT NULL,
+            sender TEXT NOT NULL DEFAULT '',
+            prompt TEXT NOT NULL DEFAULT '',
+            trace TEXT NOT NULL DEFAULT '',
+            created_at DATETIME DEFAULT CURRENT_TIMESTAMP
         )
     `)
     return err
@@ -270,4 +308,109 @@ func (db *Database) GetRecentMessages(groupId string, n int) []models.Message {
         messages = append([]models.Message{m}, messages...)
     }
     return messages
+}
+
+func (db *Database) AddAllowedUser(phone, addedBy string) error {
+    _, err := db.conn.Exec(`
+        INSERT INTO allowed_users (phone, added_by) VALUES (?, ?)
+        ON CONFLICT(phone) DO UPDATE SET added_by = excluded.added_by
+    `, phone, addedBy)
+    if err != nil {
+        log.Printf("Error adding allowed user: %v", err)
+    }
+    return err
+}
+
+func (db *Database) RemoveAllowedUser(phone string) (bool, error) {
+    res, err := db.conn.Exec("DELETE FROM allowed_users WHERE phone = ?", phone)
+    if err != nil {
+        log.Printf("Error removing allowed user: %v", err)
+        return false, err
+    }
+    rows, err := res.RowsAffected()
+    if err != nil {
+        return false, err
+    }
+    return rows > 0, nil
+}
+
+func (db *Database) IsAllowedUser(phone string) (bool, error) {
+    var count int
+    err := db.conn.QueryRow(
+        "SELECT COUNT(*) FROM allowed_users WHERE phone = ?",
+        phone,
+    ).Scan(&count)
+    if err != nil {
+        log.Printf("Error checking allowed user: %v", err)
+        return false, err
+    }
+    return count > 0, nil
+}
+
+func (db *Database) ListAllowedUsers() ([]string, error) {
+    rows, err := db.conn.Query("SELECT phone FROM allowed_users ORDER BY phone ASC")
+    if err != nil {
+        log.Printf("Error listing allowed users: %v", err)
+        return nil, err
+    }
+    defer rows.Close()
+
+    var phones []string
+    for rows.Next() {
+        var phone string
+        if err := rows.Scan(&phone); err != nil {
+            return nil, err
+        }
+        phones = append(phones, phone)
+    }
+    return phones, rows.Err()
+}
+
+func (db *Database) InsertAgentLog(groupId, sender, prompt, trace string) error {
+    _, err := db.conn.Exec(
+        "INSERT INTO agent_logs (group_id, sender, prompt, trace, created_at) VALUES (?, ?, ?, ?, ?)",
+        groupId, sender, prompt, trace, time.Now().UTC(),
+    )
+    if err != nil {
+        log.Printf("Error inserting agent log: %v", err)
+        return err
+    }
+
+    // Keep the most recent 100 agent runs per group so the DB stays bounded.
+    _, _ = db.conn.Exec(`
+        DELETE FROM agent_logs
+        WHERE group_id = ?
+          AND id NOT IN (
+              SELECT id FROM agent_logs WHERE group_id = ? ORDER BY id DESC LIMIT 100
+          )
+    `, groupId, groupId)
+    return nil
+}
+
+func (db *Database) GetRecentAgentLogs(groupId string, limit int) ([]AgentLogEntry, error) {
+    if limit <= 0 {
+        limit = 1
+    }
+    rows, err := db.conn.Query(`
+        SELECT id, group_id, sender, prompt, trace, created_at
+        FROM agent_logs
+        WHERE group_id = ?
+        ORDER BY id DESC
+        LIMIT ?
+    `, groupId, limit)
+    if err != nil {
+        log.Printf("Error getting agent logs: %v", err)
+        return nil, err
+    }
+    defer rows.Close()
+
+    var entries []AgentLogEntry
+    for rows.Next() {
+        var entry AgentLogEntry
+        if err := rows.Scan(&entry.ID, &entry.GroupID, &entry.Sender, &entry.Prompt, &entry.Trace, &entry.CreatedAt); err != nil {
+            return nil, err
+        }
+        entries = append(entries, entry)
+    }
+    return entries, rows.Err()
 }

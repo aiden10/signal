@@ -3,6 +3,7 @@ package models
 import "strings"
 
 type SignalEnvelope struct {
+    Account     string       `json:"account,omitempty"`
     Type        string       `json:"type,omitempty"`
     GroupID     string       `json:"groupId,omitempty"`
     Author      string       `json:"author,omitempty"`
@@ -15,6 +16,8 @@ type SignalEnvelope struct {
 type Envelope struct {
     Source         string       `json:"source,omitempty"`
     SourceNumber   string       `json:"sourceNumber,omitempty"`
+    SourceUUID     string       `json:"sourceUuid,omitempty"`
+    SourceName     string       `json:"sourceName,omitempty"`
     DataMessage    *DataMessage `json:"dataMessage,omitempty"`
     ReceiptMessage *Receipt     `json:"receiptMessage,omitempty"`
     SyncMessage    *SyncMessage `json:"syncMessage,omitempty"`
@@ -79,15 +82,28 @@ type Image struct {
     Data        []byte
 }
 
-type IncomingMessage struct {
-    GroupID     string
-    Author      string
+type OutgoingAttachment struct {
+    Filename    string
+    ContentType string
+    Data        []byte
+}
+
+type Response struct {
     Text        string
-    Timestamp   int64
-    Attachments []Attachment
-    Quote       *Quote
-    IsData      bool
-    IsReceipt   bool
+    Attachments []OutgoingAttachment
+    Trace       string
+}
+
+type IncomingMessage struct {
+    GroupID      string
+    Author       string
+    AuthorNumber string
+    Text         string
+    Timestamp    int64
+    Attachments  []Attachment
+    Quote        *Quote
+    IsData       bool
+    IsReceipt    bool
 }
 
 type GroupInfo struct {
@@ -119,6 +135,11 @@ func (s SignalEnvelope) NormalizedMessage() IncomingMessage {
         if message.Author == "" {
             message.Author = s.Envelope.SourceNumber
         }
+        if s.Envelope.SourceNumber != "" {
+            message.AuthorNumber = s.Envelope.SourceNumber
+        } else if s.Envelope.Source != "" {
+            message.AuthorNumber = s.Envelope.Source
+        }
 
         if s.Envelope.DataMessage != nil {
             message.applyDataMessage(s.Envelope.DataMessage)
@@ -127,6 +148,12 @@ func (s SignalEnvelope) NormalizedMessage() IncomingMessage {
         if s.Envelope.SyncMessage != nil && s.Envelope.SyncMessage.SentMessage != nil {
             sent := s.Envelope.SyncMessage.SentMessage
             message.IsData = true
+            if message.AuthorNumber == "" && s.Account != "" {
+                message.AuthorNumber = s.Account
+            }
+            if message.Author == "" && s.Account != "" {
+                message.Author = s.Account
+            }
             if message.Text == "" {
                 message.Text = sent.Message
             }

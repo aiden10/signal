@@ -100,3 +100,42 @@ func TestNormalizedMessageUsesAttachmentCaption(t *testing.T) {
         t.Errorf("Text = %q, want attachment caption", message.Text)
     }
 }
+
+func TestNormalizedMessageExtractsSourceNumber(t *testing.T) {
+    envelope := SignalEnvelope{
+        Envelope: &Envelope{
+            Source:       "uuid-1234",
+            SourceNumber: "+16475551234",
+            DataMessage: &DataMessage{
+                Message:   "@gemini hello",
+                Timestamp: 400,
+                GroupInfo: &GroupInfo{GroupID: "group"},
+            },
+        },
+    }
+
+    message := envelope.NormalizedMessage()
+    if message.AuthorNumber != "+16475551234" {
+        t.Errorf("AuthorNumber = %q, want %q", message.AuthorNumber, "+16475551234")
+    }
+}
+
+func TestNormalizedMessageSyncMessageFallsBackToAccount(t *testing.T) {
+    envelope := SignalEnvelope{
+        Account: "+14165550100",
+        Envelope: &Envelope{
+            SyncMessage: &SyncMessage{
+                SentMessage: &SentMessage{
+                    Message:   "/allow 6475551234",
+                    Timestamp: 500,
+                    GroupID:   "group",
+                },
+            },
+        },
+    }
+
+    message := envelope.NormalizedMessage()
+    if message.AuthorNumber != "+14165550100" {
+        t.Errorf("AuthorNumber = %q, want %q", message.AuthorNumber, "+14165550100")
+    }
+}

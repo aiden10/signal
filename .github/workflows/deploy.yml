@@ -13,12 +13,25 @@ permissions:
   contents: read
 
 jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - name: Run offline unit tests
+        run: go test -count=1 ./handlers ./llm ./models ./sandbox
+
   deploy:
+    needs: test
     runs-on: ubuntu-latest
     timeout-minutes: 15
 
     steps:
-      - name: Build and restart the Signal bot over SSH
+      - name: Build sandbox, build bot, and restart over SSH
         env:
           SSH_HOST: ${{ secrets.SERVER_HOST }}
           SSH_USER: ${{ secrets.SERVER_USER }}
@@ -64,6 +77,37 @@ jobs:
           git checkout "$BRANCH"
           git pull --ff-only origin "$BRANCH"
 
+          # Safely read only SANDBOX_* overrides from .env without executing arbitrary lines
+          if [ -f "$APP_DIR/.env" ]; then
+            while IFS= read -r raw_line || [ -n "$raw_line" ]; do
+              line="${raw_line%$'\r'}"
+              case "$line" in
+                SANDBOX_*=*)
+                  key="${line%%=*}"
+                  val="${line#*=}"
+                  if [[ "$key" =~ ^SANDBOX_[A-Z0-9_]+$ ]]; then
+                    export "$key=$val"
+                  fi
+                  ;;
+              esac
+            done < "$APP_DIR/.env"
+          fi
+
+          # Ensure the managed Docker agent sandbox image and container are up to date
+          if [ "${SANDBOX_ENABLED:-true}" != "false" ]; then
+            if ! bash "$APP_DIR/scripts/setup-sandbox.sh"; then
+              echo "Sandbox setup failed; rolling back git checkout to $PREVIOUS_COMMIT"
+              git reset --hard "$PREVIOUS_COMMIT"
+              exit 1
+            fi
+          fi
+
+          # Auto-detect whether the bot needs passwordless sudo to invoke docker
+          BOT_DOCKER_ENV=""
+          if ! docker info >/dev/null 2>&1 && sudo -n docker info >/dev/null 2>&1; then
+            BOT_DOCKER_ENV="SANDBOX_USE_SUDO=true "
+          fi
+
           if ! go build -o "$APP_DIR/signal-bot.new" .; then
             echo "Build failed; leaving the existing bot running"
             git reset --hard "$PREVIOUS_COMMIT"
@@ -79,7 +123,7 @@ jobs:
           stop_and_start() {
             tmux kill-session -t "$SESSION" 2>/dev/null || true
             tmux new-session -d -s "$SESSION" \
-              "cd '$APP_DIR' && exec ./signal-bot >> '$LOG_FILE' 2>&1" || true
+              "cd '$APP_DIR' && ${BOT_DOCKER_ENV}exec ./signal-bot >> '$LOG_FILE' 2>&1" || true
           }
 
           stop_and_start
@@ -88,7 +132,8 @@ jobs:
           if ! tmux has-session -t "$SESSION" 2>/dev/null \
             || tmux list-panes -t "$SESSION" -F '#{pane_dead}' | grep -q '^1$'; then
             echo "New bot process failed to stay running"
-            tail -n 50 "$LOG_FILE" || true
+            tail -n 30 "$LOG_FILE" 2>/dev/null \
+              | sed -E 's/AIza[0-9A-Za-z_-]{10,}/[REDACTED_KEY]/g; s/\+[0-9]{7,15}/[REDACTED_PHONE]/g' || true
             echo "Rolling back to $PREVIOUS_COMMIT"
             git reset --hard "$PREVIOUS_COMMIT"
 

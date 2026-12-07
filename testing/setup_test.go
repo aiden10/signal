@@ -91,12 +91,12 @@ func newTestSuite(t *testing.T) *TestSuite {
     
     history := handlers.NewHistoryHandler(database)
     settings := handlers.NewSettingsHandler(database)
+    allowlist := handlers.NewAllowlistHandler(database, phone)
     llmProvider, err := llm.NewLLMProvider(ctx, llm.Config{
-        GeminiAPIKey:    os.Getenv("GEMINI_API_KEY"),
-        DeepSeekAPIKey:  os.Getenv("DEEPSEEK_API_KEY"),
-        DeepSeekModel:   os.Getenv("DEEPSEEK_MODEL"),
-        DeepSeekBaseURL: os.Getenv("DEEPSEEK_BASE_URL"),
-        EmbeddingModel:  os.Getenv("EMBEDDING_MODEL"),
+        GeminiAPIKey:   os.Getenv("GEMINI_API_KEY"),
+        ChatModel:      os.Getenv("GEMINI_MODEL"),
+        EmbeddingModel: os.Getenv("EMBEDDING_MODEL"),
+        ThinkingLevel:  os.Getenv("GEMINI_THINKING_LEVEL"),
     })
     
     if err != nil {
@@ -104,7 +104,7 @@ func newTestSuite(t *testing.T) *TestSuite {
     }
     
     return &TestSuite{
-        EventHandler: handlers.NewEventHandler(history, settings, llmProvider, sender, targetGroup, phone),
+        EventHandler: handlers.NewEventHandler(history, settings, allowlist, nil, llmProvider, sender, targetGroup, phone),
         Sender:       sender,
         History:      history,
         LLM:          llmProvider,

@@ -8,3 +8,5 @@ ssh.key
 /signal-bot.previous
 
 *.db
+*.db-wal
+*.db-shm

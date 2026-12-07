@@ -40,7 +40,7 @@ func (s *SocketHandler) connect() error {
         }
     }
 
-    s.Logger.Printf("connected to websocket: %s", s.URL)
+    s.Logger.Printf("connected to signal websocket")
     return nil
 }
 

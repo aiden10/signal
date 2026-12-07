@@ -1,0 +1,75 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+APP_DIR="${APP_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+IMAGE_NAME="${SANDBOX_IMAGE_NAME:-signal-agent-sandbox:latest}"
+CONTAINER_NAME="${SANDBOX_CONTAINER_NAME:-signal-agent-sandbox}"
+VOLUME_NAME="${SANDBOX_VOLUME_NAME:-signal-agent-workspace}"
+SANDBOX_MEMORY="${SANDBOX_MEMORY:-1g}"
+SANDBOX_CPUS="${SANDBOX_CPUS:-1.0}"
+SANDBOX_PIDS_LIMIT="${SANDBOX_PIDS_LIMIT:-256}"
+SANDBOX_TMPFS_SIZE="${SANDBOX_TMPFS_SIZE:-256m}"
+
+DOCKER_CMD=(docker)
+if ! docker info >/dev/null 2>&1; then
+  if sudo -n docker info >/dev/null 2>&1; then
+    DOCKER_CMD=(sudo -n docker)
+  else
+    echo "Error: Docker is not accessible by $(whoami). Add $(whoami) to the docker group or allow passwordless sudo for docker." >&2
+    exit 1
+  fi
+fi
+
+echo "Building sandbox image ${IMAGE_NAME}..."
+"${DOCKER_CMD[@]}" build -t "${IMAGE_NAME}" -f "${APP_DIR}/Dockerfile.sandbox" "${APP_DIR}"
+
+"${DOCKER_CMD[@]}" volume inspect "${VOLUME_NAME}" >/dev/null 2>&1 \
+  || "${DOCKER_CMD[@]}" volume create "${VOLUME_NAME}" >/dev/null
+
+DESIRED_IMAGE_ID="$("${DOCKER_CMD[@]}" image inspect --format '{{.Id}}' "${IMAGE_NAME}")"
+DESIRED_SPEC="${DESIRED_IMAGE_ID}|mem=${SANDBOX_MEMORY}|cpu=${SANDBOX_CPUS}|pids=${SANDBOX_PIDS_LIMIT}|tmpfs=${SANDBOX_TMPFS_SIZE}"
+
+CURRENT_SPEC=""
+CONTAINER_RUNNING=""
+if "${DOCKER_CMD[@]}" container inspect "${CONTAINER_NAME}" >/dev/null 2>&1; then
+  CURRENT_SPEC="$("${DOCKER_CMD[@]}" container inspect --format '{{index .Config.Labels "signal.sandbox.spec"}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
+  CONTAINER_RUNNING="$("${DOCKER_CMD[@]}" container inspect --format '{{.State.Running}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
+fi
+
+if [ "${CURRENT_SPEC}" != "${DESIRED_SPEC}" ]; then
+  echo "Creating/updating sandbox container ${CONTAINER_NAME}..."
+  "${DOCKER_CMD[@]}" rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
+  "${DOCKER_CMD[@]}" run -d \
+    --name "${CONTAINER_NAME}" \
+    --hostname "agent-sandbox" \
+    --restart unless-stopped \
+    --memory "${SANDBOX_MEMORY}" \
+    --memory-swap "${SANDBOX_MEMORY}" \
+    --cpus "${SANDBOX_CPUS}" \
+    --pids-limit "${SANDBOX_PIDS_LIMIT}" \
+    --cap-drop ALL \
+    --security-opt no-new-privileges:true \
+    --tmpfs "/tmp:rw,nosuid,nodev,size=${SANDBOX_TMPFS_SIZE}" \
+    --log-opt max-size=10m \
+    --log-opt max-file=2 \
+    --label "signal.sandbox.spec=${DESIRED_SPEC}" \
+    -v "${VOLUME_NAME}:/workspace" \
+    "${IMAGE_NAME}" >/dev/null
+elif [ "${CONTAINER_RUNNING}" != "true" ]; then
+  echo "Starting existing sandbox container ${CONTAINER_NAME}..."
+  "${DOCKER_CMD[@]}" start "${CONTAINER_NAME}" >/dev/null
+else
+  echo "Sandbox container ${CONTAINER_NAME} is already up to date and running."
+fi
+
+"${DOCKER_CMD[@]}" exec "${CONTAINER_NAME}" true
+if ! "${DOCKER_CMD[@]}" exec "${CONTAINER_NAME}" test -w /workspace; then
+  echo "Fixing /workspace permissions for agent user..."
+  "${DOCKER_CMD[@]}" exec -u 0 "${CONTAINER_NAME}" chown -R agent:agent /workspace
+fi
+
+printf '[%s] [sandbox] ready (memory=%s, cpus=%s, pids=%s)\n' \
+  "$(date -u '+%Y-%m-%d %H:%M:%S UTC')" "${SANDBOX_MEMORY}" "${SANDBOX_CPUS}" "${SANDBOX_PIDS_LIMIT}" \
+  | "${DOCKER_CMD[@]}" exec -i "${CONTAINER_NAME}" sh -c 'cat >> /proc/1/fd/1 2>/dev/null || true'
+
+echo "Sandbox container ${CONTAINER_NAME} is ready (memory=${SANDBOX_MEMORY}, cpus=${SANDBOX_CPUS}, pids=${SANDBOX_PIDS_LIMIT})."
