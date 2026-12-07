@@ -17,7 +17,7 @@ type recordingLLM struct {
 	responseAttachments []models.OutgoingAttachment
 }
 
-func (l *recordingLLM) GenerateResponse(relevantMessages, recentMessages []models.Message, images []models.Image, systemPrompt, initialPrompt string, allowTools bool) models.Response {
+func (l *recordingLLM) GenerateResponse(groupId string, recentMessages []models.Message, images []models.Image, systemPrompt, initialPrompt string, allowTools bool) models.Response {
 	l.responseCalls++
 	l.images = images
 	l.prompts = append(l.prompts, initialPrompt)
@@ -26,10 +26,6 @@ func (l *recordingLLM) GenerateResponse(relevantMessages, recentMessages []model
 		Text:        "bot response",
 		Attachments: l.responseAttachments,
 	}
-}
-
-func (l *recordingLLM) GenerateEmbedding(text string) ([]float32, error) {
-	return []float32{1, 0}, nil
 }
 
 func newEventTestHandler(t *testing.T) (*EventHandler, *recordingSender, *recordingLLM) {

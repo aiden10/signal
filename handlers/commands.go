@@ -64,13 +64,17 @@ func (h *CommandHandler) Handle(groupId, sender string, command Command) (string
 	case "history":
 		return h.updateHistoryLimit(groupId, command.Args), true
 	case "relevant":
-		return h.updateRelevantLimit(groupId, command.Args), true
+		return "Vector similarity lookup was replaced by agentic message search and /memory. Use /history <n> to control recent context or /memory to inspect saved group facts.", true
 	case "system-prompt":
 		return h.updateSystemPrompt(groupId, command.Args), true
 	case "settings":
 		return h.settingsText(groupId), true
 	case "reset":
 		return h.reset(groupId), true
+	case "memory":
+		return h.handleMemoryCommand(groupId, sender, command.Args), true
+	case "budget":
+		return h.handleBudgetCommand(sender, command.Args), true
 	case "allow":
 		return h.allowUser(sender, command.Args), true
 	case "disallow":
@@ -88,6 +92,161 @@ func (h *CommandHandler) Handle(groupId, sender string, command Command) (string
 	default:
 		return fmt.Sprintf("Unknown command /%s. Use /help to see available commands.", command.Name), true
 	}
+}
+
+func (h *CommandHandler) handleMemoryCommand(groupId, sender, args string) string {
+	if h.history == nil {
+		return "Group memory is not configured."
+	}
+
+	trimmed := strings.TrimSpace(args)
+	if trimmed == "" {
+		content, err := h.history.GetGroupMemory(groupId)
+		if err != nil {
+			log.Printf("Failed to read group memory: %v", err)
+			return "Failed to read group memory."
+		}
+		if strings.TrimSpace(content) == "" {
+			return "Group memory is empty. Tell @gemini facts to remember, or use /memory add <fact>."
+		}
+		return truncateForSignal("Group memory:\n"+content, 1900)
+	}
+
+	parts := strings.SplitN(trimmed, " ", 2)
+	sub := strings.ToLower(strings.TrimSpace(parts[0]))
+	rest := ""
+	if len(parts) == 2 {
+		rest = strings.TrimSpace(parts[1])
+	}
+
+	switch sub {
+	case "clear":
+		if h.allowlist != nil && !h.allowlist.IsAdmin(sender) {
+			return "Only the bot admin can clear the group memory."
+		}
+		if err := h.history.ClearGroupMemory(groupId); err != nil {
+			return "Failed to clear group memory."
+		}
+		return "Group memory cleared."
+
+	case "add":
+		if h.allowlist != nil && !h.allowlist.IsAllowed(sender) {
+			return "You are not on the agent allowlist."
+		}
+		if rest == "" {
+			return "Usage: /memory add <fact>"
+		}
+		if _, err := h.history.AppendGroupMemory(groupId, "- "+rest); err != nil {
+			return "Failed to update group memory."
+		}
+		return "Saved to group memory."
+
+	default:
+		return "Usage: /memory, /memory add <fact>, or /memory clear (admin)"
+	}
+}
+
+func (h *CommandHandler) handleBudgetCommand(sender, args string) string {
+	if h.history == nil {
+		return "Budget tracking is not configured."
+	}
+
+	trimmed := strings.TrimSpace(args)
+	if trimmed != "" {
+		fields := strings.Fields(trimmed)
+		sub := strings.ToLower(fields[0])
+		switch sub {
+		case "limit":
+			if h.allowlist != nil && !h.allowlist.IsAdmin(sender) {
+				return "Only the bot admin can change the monthly budget limit."
+			}
+			if len(fields) != 2 {
+				return "Usage: /budget limit <usd> (for example: /budget limit 10)"
+			}
+			val, err := strconv.ParseFloat(strings.TrimPrefix(fields[1], "$"), 64)
+			if err != nil || val <= 0 || val > 10000 {
+				return "Usage: /budget limit <usd> (must be > 0)"
+			}
+			if err := h.history.SetBudgetLimit(val); err != nil {
+				return "Failed to update monthly budget limit."
+			}
+			return fmt.Sprintf("Monthly budget limit set to $%.2f.", val)
+
+		case "set-spent":
+			if h.allowlist != nil && !h.allowlist.IsAdmin(sender) {
+				return "Only the bot admin can calibrate monthly spend."
+			}
+			if len(fields) != 2 {
+				return "Usage: /budget set-spent <usd> (for example: /budget set-spent 1.50)"
+			}
+			val, err := strconv.ParseFloat(strings.TrimPrefix(fields[1], "$"), 64)
+			if err != nil || val < 0 || val > 10000 {
+				return "Usage: /budget set-spent <usd> (must be >= 0)"
+			}
+			if err := h.history.CalibrateMonthlySpent("", val); err != nil {
+				return "Failed to calibrate monthly spend."
+			}
+			return fmt.Sprintf("Calibrated this month's spend to $%.2f.", val)
+
+		default:
+			return "Usage: /budget, /budget limit <usd>, or /budget set-spent <usd>"
+		}
+	}
+
+	report, err := h.history.GetBudgetReport("")
+	if err != nil {
+		log.Printf("Failed to load budget report: %v", err)
+		return "Failed to load budget report."
+	}
+
+	pct := 0.0
+	if report.LimitUSD > 0 {
+		pct = (report.TotalSpentUSD / report.LimitUSD) * 100
+	}
+
+	var b strings.Builder
+	b.WriteString(fmt.Sprintf("Monthly API Budget (%s)\n", report.YearMonth))
+	b.WriteString(fmt.Sprintf("Estimated spent: $%.4f / $%.2f (%.1f%%)\n", report.TotalSpentUSD, report.LimitUSD, pct))
+	if report.RemainingUSD >= 0 {
+		b.WriteString(fmt.Sprintf("Estimated remaining: ~$%.4f\n", report.RemainingUSD))
+	} else {
+		b.WriteString(fmt.Sprintf("Over budget by: ~$%.4f\n", -report.RemainingUSD))
+	}
+	if report.OffsetUSD != 0 {
+		b.WriteString(fmt.Sprintf("(Bot tracked: $%.4f, manual calibration: %+.4f)\n", report.TrackedCostUSD, report.OffsetUSD))
+	}
+	if len(report.Models) > 0 {
+		b.WriteString(fmt.Sprintf("API calls: %d (%s)\n", report.CallCount, strings.Join(report.Models, ", ")))
+	} else {
+		b.WriteString(fmt.Sprintf("API calls: %d\n", report.CallCount))
+	}
+	b.WriteString(fmt.Sprintf("Tokens: %s in (%s cached) | %s out (%s thinking)\n",
+		formatTokenCount(report.InputTokens),
+		formatTokenCount(report.CachedTokens),
+		formatTokenCount(report.OutputTokens),
+		formatTokenCount(report.ThoughtsTokens),
+	))
+	b.WriteString("Note: Tracked locally from Gemini API usage metadata (Google has no live credit balance API; verify at aistudio.google.com/billing).")
+	return b.String()
+}
+
+func formatTokenCount(n int64) string {
+	switch {
+	case n >= 1_000_000:
+		return fmt.Sprintf("%.2fM", float64(n)/1_000_000.0)
+	case n >= 1_000:
+		return fmt.Sprintf("%.1fK", float64(n)/1_000.0)
+	default:
+		return strconv.FormatInt(n, 10)
+	}
+}
+
+func truncateForSignal(text string, maxRunes int) string {
+	runes := []rune(strings.TrimSpace(text))
+	if len(runes) <= maxRunes {
+		return string(runes)
+	}
+	return string(runes[:maxRunes]) + "\n... [truncated]"
 }
 
 func (h *CommandHandler) allowUser(sender, args string) string {
@@ -252,12 +411,7 @@ func (h *CommandHandler) agentLogs(groupId, sender, args string) string {
 		))
 	}
 
-	out := strings.TrimSpace(b.String())
-	runes := []rune(out)
-	if len(runes) > 1900 {
-		return string(runes[:1900]) + "\n... [truncated]"
-	}
-	return out
+	return truncateForSignal(b.String(), 1900)
 }
 
 func (h *CommandHandler) updateHistoryLimit(groupId, args string) string {
@@ -282,28 +436,6 @@ func (h *CommandHandler) updateHistoryLimit(groupId, args string) string {
 	return fmt.Sprintf("History context set to %d recent messages.", limit)
 }
 
-func (h *CommandHandler) updateRelevantLimit(groupId, args string) string {
-	if args == "" {
-		return fmt.Sprintf(
-			"Relevant context is %d similar messages. Use /relevant <0-%d> to change it.",
-			h.settings.Get(groupId).RelevantLimit,
-			MaxContextMessages,
-		)
-	}
-
-	limit, ok := parseLimit(args)
-	if !ok {
-		return fmt.Sprintf("Usage: /relevant <0-%d>", MaxContextMessages)
-	}
-
-	if err := h.settings.SetRelevantLimit(groupId, limit); err != nil {
-		log.Printf("Failed to update relevant limit: %v", err)
-		return "Failed to update the relevant context."
-	}
-
-	return fmt.Sprintf("Relevant context set to %d similar messages.", limit)
-}
-
 func (h *CommandHandler) updateSystemPrompt(groupId, args string) string {
 	if args == "" {
 		return "Current system prompt:\n" + h.settings.Get(groupId).SystemPrompt
@@ -320,9 +452,8 @@ func (h *CommandHandler) updateSystemPrompt(groupId, args string) string {
 func (h *CommandHandler) settingsText(groupId string) string {
 	settings := h.settings.Get(groupId)
 	return fmt.Sprintf(
-		"Settings:\nHistory limit: %d\nRelevant limit: %d\nSystem prompt: %s",
+		"Settings:\nHistory limit: %d\nSystem prompt: %s",
 		settings.HistoryLimit,
-		settings.RelevantLimit,
 		summarize(settings.SystemPrompt, 200),
 	)
 }
@@ -331,8 +462,9 @@ func (h *CommandHandler) helpText(groupId string) string {
 	settings := h.settings.Get(groupId)
 	return fmt.Sprintf(`Available commands:
 /history <n> - recent messages sent to the AI (current: %d)
-/relevant <n> - similar messages sent to the AI (current: %d)
 /system-prompt <prompt> - set the system prompt, or view it without arguments
+/memory [add <fact> | clear] - view or edit saved group facts
+/budget [limit <usd> | set-spent <usd>] - view estimated monthly API spend
 /settings - show the current settings
 /reset - restore the default settings
 /allow <phone> - allow a phone number to use agent tools (admin only)
@@ -341,7 +473,7 @@ func (h *CommandHandler) helpText(groupId string) string {
 /sandbox - show Docker sandbox status and resource usage
 /sandbox-reset - wipe files in the sandbox workspace (admin only)
 /agent-log [1-5] - show recent agent thoughts and tool calls
-/ping - check whether the bot is online`, settings.HistoryLimit, settings.RelevantLimit)
+/ping - check whether the bot is online`, settings.HistoryLimit)
 }
 
 func (h *CommandHandler) reset(groupId string) string {

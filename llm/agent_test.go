@@ -108,7 +108,7 @@ func TestGenerateResponseChatOnlyUsesGoogleSearchAndNoSandboxTools(t *testing.T)
 		Sandbox:       sb,
 	}
 
-	got := provider.GenerateResponse(nil, nil, []models.Image{{ContentType: "image/png", Data: []byte("abc")}}, "be helpful", "hi", false)
+	got := provider.GenerateResponse("group", nil, []models.Image{{ContentType: "image/png", Data: []byte("abc")}}, "be helpful", "hi", false)
 	if got.Text != "just chatting" {
 		t.Fatalf("response = %q, want %q", got.Text, "just chatting")
 	}
@@ -160,7 +160,7 @@ func TestAgentLoopExecutesToolCallsAndReturnsFinalText(t *testing.T) {
 		Sandbox:       sb,
 	}
 
-	got := provider.GenerateResponse(nil, nil, nil, "be concise", "check the os", true)
+	got := provider.GenerateResponse("group", nil, nil, "be concise", "check the os", true)
 	if got.Text != "It is running Linux!" {
 		t.Fatalf("response = %q, want %q", got.Text, "It is running Linux!")
 	}
@@ -221,7 +221,7 @@ func TestAgentLoopCapsStepsAndSummarizes(t *testing.T) {
 		Sandbox:       &fakeSandbox{},
 	}
 
-	got := provider.GenerateResponse(nil, nil, nil, "", "loop forever", true)
+	got := provider.GenerateResponse("group", nil, nil, "", "loop forever", true)
 	if !strings.Contains(got.Text, "Summary after hitting limit.") {
 		t.Fatalf("response = %q, want summary", got.Text)
 	}
@@ -296,7 +296,7 @@ func TestAgentLoopSendFileQueuesAttachment(t *testing.T) {
 		Sandbox:       sb,
 	}
 
-	got := provider.GenerateResponse(nil, nil, nil, "", "plot y=x^2", true)
+	got := provider.GenerateResponse("group", nil, nil, "", "plot y=x^2", true)
 	if got.Text != "Here's your graph!" {
 		t.Fatalf("text = %q, want %q", got.Text, "Here's your graph!")
 	}
@@ -354,7 +354,7 @@ func TestAgentLoopLogsThoughtsAndToolCalls(t *testing.T) {
 		Sandbox:       sb,
 	}
 
-	got := provider.GenerateResponse(nil, nil, nil, "", "what day is it?", true)
+	got := provider.GenerateResponse("group", nil, nil, "", "what day is it?", true)
 	if got.Text != "Today is Sunday!" {
 		t.Fatalf("text = %q, want %q (thoughts must not leak into text)", got.Text, "Today is Sunday!")
 	}
@@ -369,5 +369,144 @@ func TestAgentLoopLogsThoughtsAndToolCalls(t *testing.T) {
 	}
 	if gen.configs[0].ThinkingConfig == nil || !gen.configs[0].ThinkingConfig.IncludeThoughts {
 		t.Errorf("expected IncludeThoughts=true, got %#v", gen.configs[0].ThinkingConfig)
+	}
+}
+
+type fakeMemoryStore struct {
+	messages []models.StoredMessage
+	memory   string
+}
+
+func (m *fakeMemoryStore) SearchMessages(groupId, query, author string, limit int) ([]models.StoredMessage, error) {
+	return m.messages, nil
+}
+
+func (m *fakeMemoryStore) GetMessagesAround(groupId string, centerID, before, after int) ([]models.StoredMessage, error) {
+	return m.messages, nil
+}
+
+func (m *fakeMemoryStore) GetGroupMemory(groupId string) (string, error) {
+	return m.memory, nil
+}
+
+func (m *fakeMemoryStore) SetGroupMemory(groupId, content string) error {
+	m.memory = content
+	return nil
+}
+
+func (m *fakeMemoryStore) AppendGroupMemory(groupId, addition string) (string, error) {
+	if m.memory == "" {
+		m.memory = addition
+	} else {
+		m.memory += "\n" + addition
+	}
+	return m.memory, nil
+}
+
+type fakeUsageRecorder struct {
+	entries []models.APIUsage
+}
+
+func (u *fakeUsageRecorder) InsertAPIUsage(entry models.APIUsage) error {
+	u.entries = append(u.entries, entry)
+	return nil
+}
+
+func TestAgentMemoryAndSearchToolsAndUsageTracking(t *testing.T) {
+	mem := &fakeMemoryStore{
+		memory: "- Aiden lives in Toronto",
+		messages: []models.StoredMessage{
+			{ID: 42, Author: "+16475551234", Text: "Best ramen spot is Santouka", CreatedAt: "2026-11-10 18:00 UTC"},
+		},
+	}
+	usage := &fakeUsageRecorder{}
+	gen := &fakeGenerator{
+		responses: []*genai.GenerateContentResponse{
+			{
+				UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+					PromptTokenCount:        1000,
+					CachedContentTokenCount: 200,
+					CandidatesTokenCount:    50,
+					ThoughtsTokenCount:      100,
+				},
+				Candidates: []*genai.Candidate{
+					{
+						Content: genai.NewContentFromParts([]*genai.Part{
+							{
+								FunctionCall: &genai.FunctionCall{
+									ID:   "search-1",
+									Name: "search_messages",
+									Args: map[string]any{"query": "ramen"},
+								},
+							},
+							{
+								FunctionCall: &genai.FunctionCall{
+									ID:   "mem-1",
+									Name: "update_memory",
+									Args: map[string]any{"content": "- Sam loves Santouka ramen", "mode": "append"},
+								},
+							},
+						}, genai.RoleModel),
+					},
+				},
+			},
+			{
+				UsageMetadata: &genai.GenerateContentResponseUsageMetadata{
+					PromptTokenCount:     1500,
+					CandidatesTokenCount: 40,
+				},
+				Candidates: []*genai.Candidate{
+					{Content: genai.NewContentFromText("You mentioned Santouka ramen!", genai.RoleModel)},
+				},
+			},
+		},
+	}
+
+	provider := &LLMProvider{
+		generator:     gen,
+		ChatModel:     DefaultChatModel,
+		ThinkingLevel: DefaultThinkingLevel,
+		MaxAgentSteps: 5,
+		Memory:        mem,
+		Usage:         usage,
+	}
+
+	got := provider.GenerateResponse("group", nil, nil, "be chill", "what ramen place did we talk about?", true)
+	if got.Text != "You mentioned Santouka ramen!" {
+		t.Fatalf("text = %q", got.Text)
+	}
+	if !strings.Contains(gen.configs[0].SystemInstruction.Parts[0].Text, "Aiden lives in Toronto") {
+		t.Errorf("expected existing group memory in system prompt, got: %q", gen.configs[0].SystemInstruction.Parts[0].Text)
+	}
+	if !strings.Contains(mem.memory, "Sam loves Santouka ramen") {
+		t.Errorf("expected memory to be updated, got: %q", mem.memory)
+	}
+	if len(usage.entries) != 2 {
+		t.Fatalf("usage entries = %d, want 2", len(usage.entries))
+	}
+	if usage.entries[0].CachedTokens != 200 || usage.entries[0].ThoughtsTokens != 100 || usage.entries[0].OutputTokens != 150 {
+		t.Errorf("unexpected usage[0]: %#v", usage.entries[0])
+	}
+}
+
+func TestUsageFromMetadataCostCalculation(t *testing.T) {
+	// 1,000,000 prompt tokens (500,000 cached, 500,000 uncached) + 100,000 output + 100,000 thoughts
+	// On gemini-4-hydrogen:
+	// uncached input: 0.5M * $1.50 = $0.75
+	// cached input:   0.5M * $0.075 = $0.0375
+	// total output:   0.2M * $7.50 = $1.50
+	// total = $2.2875
+	u, ok := UsageFromMetadata("gemini-4-hydrogen", &genai.GenerateContentResponseUsageMetadata{
+		PromptTokenCount:        1_000_000,
+		CachedContentTokenCount: 500_000,
+		CandidatesTokenCount:    100_000,
+		ThoughtsTokenCount:      100_000,
+	})
+	if !ok {
+		t.Fatal("expected ok=true")
+	}
+	diff := u.CostUSD - 2.2875
+	if diff < -0.0001 || diff > 0.0001 {
+		t.Errorf("CostUSD = %.6f, want 2.2875", u.CostUSD)
 	}
 }

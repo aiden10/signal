@@ -12,8 +12,7 @@ import (
 )
 
 type LLMClient interface {
-	GenerateResponse(relevantMessages, recentMessages []models.Message, images []models.Image, systemPrompt, initialPrompt string, allowTools bool) models.Response
-	GenerateEmbedding(text string) ([]float32, error)
+	GenerateResponse(groupId string, recentMessages []models.Message, images []models.Image, systemPrompt, initialPrompt string, allowTools bool) models.Response
 }
 
 type MessageSender interface {
@@ -166,16 +165,8 @@ func (e *EventHandler) HandleIncomingMessage(message models.IncomingMessage, inT
 		log.Printf("Message is a reply to a bot message")
 	}
 
-	var vector []float32
-	log.Printf("Generating embedding")
 	if e.History != nil && strings.TrimSpace(text) != "" {
-		var embeddingErr error
-		vector, embeddingErr = e.LLM.GenerateEmbedding(text)
-		if embeddingErr != nil {
-			log.Printf("failed to generate embedding: %v", embeddingErr)
-		} else {
-			e.History.Record(groupId, message.Author, text, vector)
-		}
+		e.History.Record(groupId, message.Author, text)
 	}
 
 	if strings.Contains(strings.ToLower(text), "@gemini") || replyToBot {
@@ -191,14 +182,14 @@ func (e *EventHandler) HandleIncomingMessage(message models.IncomingMessage, inT
 			defer mu.Unlock()
 
 			settings := e.Settings.Get(groupId)
-			var relevant, recent []models.Message
+			var recent []models.Message
 			if e.History != nil {
-				relevant, recent = e.History.GetContext(groupId, vector, settings.HistoryLimit, settings.RelevantLimit)
+				recent = e.History.GetRecent(groupId, settings.HistoryLimit)
 			}
 			images := e.imagesForMessage(groupId, message)
 			prompt := buildUserRequest(text, message.Quote, replyToBot, len(images) > 0)
-			log.Printf("Generating response with %d relevant messages, %d recent messages, %d images, allowTools=%v", len(relevant), len(recent), len(images), allowTools)
-			response := e.LLM.GenerateResponse(relevant, recent, images, settings.SystemPrompt, prompt, allowTools)
+			log.Printf("Generating response with %d recent messages, %d images, allowTools=%v", len(recent), len(images), allowTools)
+			response := e.LLM.GenerateResponse(groupId, recent, images, settings.SystemPrompt, prompt, allowTools)
 
 			if response.Trace != "" && e.History != nil {
 				e.History.RecordAgentLog(groupId, senderID, prompt, response.Trace)
@@ -216,11 +207,7 @@ func (e *EventHandler) HandleIncomingMessage(message models.IncomingMessage, inT
 			}
 
 			if historyText != "" && e.History != nil {
-				geminiResponseVector, geminiEmbeddingError := e.LLM.GenerateEmbedding(historyText)
-				if geminiEmbeddingError != nil {
-					log.Printf("failed to generate message embedding: %v\n", geminiEmbeddingError)
-				}
-				e.History.Record(groupId, "Bot", historyText, geminiResponseVector)
+				e.History.Record(groupId, "Bot", historyText)
 			}
 			e.SendBotMessageWithAttachments(groupId, sendingId, response.Text, response.Attachments)
 		}
