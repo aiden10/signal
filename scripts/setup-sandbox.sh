@@ -20,6 +20,15 @@ if ! docker info >/dev/null 2>&1; then
   fi
 fi
 
+dump_container_diagnostics() {
+  echo "--- Sandbox container diagnostics ---" >&2
+  "${DOCKER_CMD[@]}" container inspect --format \
+    'status={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}' \
+    "${CONTAINER_NAME}" >&2 || true
+  echo "--- Sandbox container logs ---" >&2
+  "${DOCKER_CMD[@]}" logs --tail 30 "${CONTAINER_NAME}" >&2 || true
+}
+
 echo "Building sandbox image ${IMAGE_NAME}..."
 "${DOCKER_CMD[@]}" build -t "${IMAGE_NAME}" -f "${APP_DIR}/Dockerfile.sandbox" "${APP_DIR}"
 
@@ -30,13 +39,17 @@ DESIRED_IMAGE_ID="$("${DOCKER_CMD[@]}" image inspect --format '{{.Id}}' "${IMAGE
 DESIRED_SPEC="${DESIRED_IMAGE_ID}|mem=${SANDBOX_MEMORY}|cpu=${SANDBOX_CPUS}|pids=${SANDBOX_PIDS_LIMIT}|tmpfs=${SANDBOX_TMPFS_SIZE}"
 
 CURRENT_SPEC=""
-CONTAINER_RUNNING=""
+CONTAINER_STATUS=""
 if "${DOCKER_CMD[@]}" container inspect "${CONTAINER_NAME}" >/dev/null 2>&1; then
   CURRENT_SPEC="$("${DOCKER_CMD[@]}" container inspect --format '{{index .Config.Labels "signal.sandbox.spec"}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
-  CONTAINER_RUNNING="$("${DOCKER_CMD[@]}" container inspect --format '{{.State.Running}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
+  CONTAINER_STATUS="$("${DOCKER_CMD[@]}" container inspect --format '{{.State.Status}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
+  if [ "${CONTAINER_STATUS}" = "restarting" ] || [ "${CONTAINER_STATUS}" = "exited" ]; then
+    echo "Previous sandbox container state (${CONTAINER_STATUS}):"
+    dump_container_diagnostics || true
+  fi
 fi
 
-if [ "${CURRENT_SPEC}" != "${DESIRED_SPEC}" ]; then
+if [ "${CURRENT_SPEC}" != "${DESIRED_SPEC}" ] || [ "${CONTAINER_STATUS}" = "restarting" ]; then
   echo "Creating/updating sandbox container ${CONTAINER_NAME}..."
   "${DOCKER_CMD[@]}" rm -f "${CONTAINER_NAME}" >/dev/null 2>&1 || true
   "${DOCKER_CMD[@]}" run -d \
@@ -55,14 +68,30 @@ if [ "${CURRENT_SPEC}" != "${DESIRED_SPEC}" ]; then
     --label "signal.sandbox.spec=${DESIRED_SPEC}" \
     -v "${VOLUME_NAME}:/workspace" \
     "${IMAGE_NAME}" >/dev/null
-elif [ "${CONTAINER_RUNNING}" != "true" ]; then
+elif [ "${CONTAINER_STATUS}" != "running" ]; then
   echo "Starting existing sandbox container ${CONTAINER_NAME}..."
   "${DOCKER_CMD[@]}" start "${CONTAINER_NAME}" >/dev/null
 else
   echo "Sandbox container ${CONTAINER_NAME} is already up to date and running."
 fi
 
-"${DOCKER_CMD[@]}" exec "${CONTAINER_NAME}" true
+# Wait briefly for the container to stabilize and verify it is genuinely running (not restarting)
+READY="false"
+for _ in 1 2 3 4 5; do
+  STATUS="$("${DOCKER_CMD[@]}" container inspect --format '{{.State.Status}}' "${CONTAINER_NAME}" 2>/dev/null || true)"
+  if [ "${STATUS}" = "running" ] && "${DOCKER_CMD[@]}" exec "${CONTAINER_NAME}" true 2>/dev/null; then
+    READY="true"
+    break
+  fi
+  sleep 1
+done
+
+if [ "${READY}" != "true" ]; then
+  echo "Error: Sandbox container ${CONTAINER_NAME} failed to stay running." >&2
+  dump_container_diagnostics
+  exit 1
+fi
+
 if ! "${DOCKER_CMD[@]}" exec "${CONTAINER_NAME}" test -w /workspace; then
   echo "Fixing /workspace permissions for agent user..."
   "${DOCKER_CMD[@]}" exec -u 0 "${CONTAINER_NAME}" chown -R agent:agent /workspace
