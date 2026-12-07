@@ -55,6 +55,22 @@ func (h *HistoryHandler) GetAttachments(groupId string, timestamp int64) []model
     return attachments
 }
 
+func (h *HistoryHandler) RecordAgentLog(groupId, sender, prompt, trace string) {
+    if h == nil || h.database == nil || strings.TrimSpace(trace) == "" {
+        return
+    }
+    if err := h.database.InsertAgentLog(groupId, sender, prompt, trace); err != nil {
+        log.Printf("Error recording agent log: %v", err)
+    }
+}
+
+func (h *HistoryHandler) GetRecentAgentLogs(groupId string, limit int) ([]db.AgentLogEntry, error) {
+    if h == nil || h.database == nil {
+        return nil, nil
+    }
+    return h.database.GetRecentAgentLogs(groupId, limit)
+}
+
 func cosineSimilarity(a, b []float32) float64 {
     var dot, normA, normB float64
     for i := range a {

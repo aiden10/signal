@@ -1,104 +1,89 @@
 # About
 
-Signal bot that allows an AI to send messages in the chat by writing `@gemini`. DeepSeek generates the text and image responses, while Gemini is only used for embeddings. The bot also replies automatically when someone replies to one of its messages. Commands like `/history 50` and `/system-prompt ...` let anyone customize the bot per chat.
+Signal AI agent and group chat bot triggered by `@gemini` or by replying to one of the bot's messages. Powered by Google Gemini (`google.golang.org/genai`) for chat, vision, embeddings, Google Search grounding, and agentic tool calling.
+
+Allowlisted users (always including `PHONE_NUMBER`, plus anyone added via `/allow <phone>`) can have the bot run shell commands, execute code, read/write files, and fetch live data inside a managed, internet-enabled Docker sandbox container (`signal-agent-sandbox`). Non-allowlisted users still receive normal chat replies (with Google Search grounding, no container tool access).
 
 # Structure
 ## main.go
-Entry point, initializes the services and retrieves data from `.env`.
+Entry point. Loads `.env`, initializes the Docker sandbox runner, Gemini provider, SQLite database, allowlist, handlers, and WebSocket listener.
 
-## llm.go
-Provides functions for generating chat responses with DeepSeek and embedding messages as vectors with Gemini. Request logic for the DeepSeek API lives in `llm/deepseek.go`.
+## llm/
+- `llm/llm.go` — Gemini chat, vision, Google Search grounding (chat-only mode), and embeddings.
+- `llm/agent.go` — Multi-step Gemini function-calling agent loop exposing `run_command`, `read_file`, `write_file`, `list_files`, `send_file`, and `sandbox_status`.
 
-## handlers/history.go
-Provides an interface for storing and retrieving messages. When the bot is prompted, the prompt is turned into a vector and a cosine similarity search is performed against the memory database to find similar messages to be used as context. It also stores bot message timestamps and attachment metadata.
+## sandbox/
+- `sandbox/docker.go` — Managed Docker sandbox wrapper using `docker exec` against the long-lived `signal-agent-sandbox` container with timeouts, output truncation, and disk quota enforcement.
+- `Dockerfile.sandbox` & `scripts/setup-sandbox.sh` — Non-root Debian container image and idempotent setup script with CPU, memory, PID, and `/tmp` limits plus persistent `/workspace` volume.
 
-## handlers/events.go
-Contains functions which are called depending on the event that is received
+## handlers/
+- `handlers/events.go` — Routes incoming messages, ignores the bot's own synced echoes, gates sandbox tools by allowlist, and runs LLM/agent requests asynchronously per chat.
+- `handlers/commands.go` — Parses and handles `/command` messages before embedding or LLM calls.
+- `handlers/allowlist.go` — Phone number normalization (e.g. `6475551234` -> `+16475551234`) and admin/allowlist checks.
+- `handlers/history.go` — Stores and retrieves messages via cosine similarity search, plus bot timestamps and attachment metadata.
+- `handlers/settings.go` — Per-chat context limits and system prompt settings.
+- `handlers/images.go` — Fetches image attachments from the Signal API for Gemini vision.
+- `handlers/socket.go` — WebSocket connection loop to `signal-cli-rest-api`.
 
-## handlers/commands.go
-Parses `/command` messages and applies them before messages are embedded or sent to the LLM.
-
-## handlers/settings.go
-Loads and stores per-chat settings such as the context limits and system prompt.
-
-## handlers/images.go
-Fetches image attachments from the Signal API and prepares them for the vision model.
-
-## handlers/socket.go
-Establishes the socket connection to the API, listens to incoming events and calls the respective functions
-
-## models/events.go
-Contains models for the various message/event types, including quotes and attachments, and normalizes incoming messages.
+## models/
+- `models/events.go` — Signal envelope models, quotes, attachments, and sender number extraction.
+- `models/client.go` — HTTP client for sending Signal messages and fetching attachments.
 
 ## db/db.go
-Contains database insertion and retrieval functions. Messages are placed into a `memory.db` sqlite database. Per-chat settings, bot message timestamps, and message attachment metadata are stored in separate tables.
+SQLite persistence (`memory.db`) for message embeddings, per-chat settings, bot timestamps, message attachments, and `allowed_users`.
 
 ## testing/
-Because I have this hosted and setup on a remote server, I wanted a way to verify my changes without needing to push anything.
-
-Allows the following commands to be run to test key functionality before pushing anything:
-
+Integration tests against a remote Signal API over an SSH tunnel:
 - `go test ./testing/... -v -run TestGenerateEmbedding`
-
 - `go test ./testing/... -v -run TestMessageRequiringSearch`
-
 - `go test ./testing/... -v -run TestHandleDataMessage`
 
-Offline unit tests can be run with:
-
-- `go test ./handlers ./llm ./models`
+Offline unit tests:
+- `go test ./handlers ./llm ./models ./sandbox`
 
 # Running
-First you need to setup [this Signal API](https://github.com/bbernhard/signal-cli-rest-api) in json-rpc mode. This involves just running a docker command and then scanning a QR code in the Signal app.
+First set up [signal-cli-rest-api](https://github.com/bbernhard/signal-cli-rest-api) in `json-rpc` mode.
 
-After, copy `.env.example` to `.env` and fill in the values:
+Copy `.env.example` to `.env` and fill in the required values:
 
 ```
 SERVER_URL=http://localhost:8080
 SOCKET_URL=ws://localhost:8080/v1/receive/{phone_number}
-GROUP_ID=the regular "id" of the target chat (can be found by going to the /v1/groups/{phone_number} endpoint)
-PHONE_NUMBER=+11234567 (use your phone number and include the + and country code)
-GEMINI_API_KEY= (used for embeddings)
-DEEPSEEK_API_KEY= (used for chat)
-EMBEDDING_MODEL=gemini-embedding-001 (can replace with desired embedding model)
-DEEPSEEK_MODEL=deepseek-flash (optional, defaults to deepseek-flash)
-DEEPSEEK_BASE_URL=https://api.deepseek.com (optional)
+GROUP_ID=the regular "id" of the target chat (from /v1/groups/{phone_number})
+PHONE_NUMBER=+11234567
+GEMINI_API_KEY=your_gemini_api_key
 ```
 
-Only `DEEPSEEK_API_KEY` needs to be added to switch chat to DeepSeek; the model and base URL already have working defaults. Then run `go mod download` to download the dependencies and `go run .` to start the bot.
+Optional overrides (all have sensible defaults):
+- `GEMINI_MODEL` (default `gemini-4-hydrogen`)
+- `GEMINI_THINKING_LEVEL` (default `low`; supports `low`, `medium`, `high`, `xhigh`, `off`)
+- `EMBEDDING_MODEL` (default `gemini-embedding-001`)
+- `AGENT_MAX_STEPS` (default `12`)
+- `SANDBOX_ENABLED` (default `true`)
+- `SANDBOX_MEMORY` (default `1g`), `SANDBOX_CPUS` (default `1.0`), `SANDBOX_PIDS_LIMIT` (default `256`), `SANDBOX_MAX_DISK_MB` (default `2048`)
 
-# Deployment
-Pushes to `main` trigger `.github/workflows/deploy.yml`. The workflow connects to the server over SSH, updates `/home/ubuntu/signal`, builds the `signal-bot` binary, restarts the `signal-bot` tmux session, and rolls back if the build or startup fails. Logs are written to `signal-bot.log`.
+To start the sandbox container locally, run `bash scripts/setup-sandbox.sh`, then `go run .`.
 
-Add these repository secrets before using the workflow:
+# Deployment (Zero-SSH CI/CD)
+Pushes to `main` trigger `.github/workflows/deploy.yml`:
+1. Runs offline unit tests in GitHub Actions.
+2. Connects to the server over SSH and pulls `main`.
+3. Automatically builds `Dockerfile.sandbox` and creates/updates the managed `signal-agent-sandbox` container with resource limits (1 GB RAM, 1 CPU core, 256 PIDs, 256 MB `/tmp`, persistent `signal-agent-workspace` volume, outbound internet access).
+4. Builds `signal-bot`, restarts the `signal-bot` tmux session, and rolls back on failure.
 
-- `SERVER_HOST` - server hostname or IP
-- `SERVER_USER` - SSH user, for example `ubuntu`
-- `SERVER_SSH_KEY` - private SSH key
-- `SERVER_KNOWN_HOSTS` - optional output of `ssh-keyscan -H <server>`
-
-The workflow can also be run manually from the Actions tab with `workflow_dispatch`.
+No manual SSH configuration or `.env` changes are needed if `GEMINI_API_KEY` and `PHONE_NUMBER` are already configured on the server.
 
 # Commands
-Commands can be sent by anyone in the chat. They only affect the chat they are sent in, and settings persist across restarts.
-
-- `/history <n>` - number of recent messages sent to the AI (default 20, max 200)
-- `/relevant <n>` - number of semantically similar messages sent to the AI (default 10, max 200)
-- `/system-prompt <prompt>` - set the system prompt, or view it without arguments
-- `/settings` - show the current settings
-- `/reset` - restore the default settings
-- `/help` - list the available commands
-- `/ping` - check whether the bot is online
-
-Command messages are handled before embedding, so they are not added to the bot's conversation memory.
-
-# Replies and Images
-When the bot sends a message, it stores the returned Signal timestamp. A reply is treated as directed at the bot only when its quoted message timestamp matches one of those stored bot messages. This prevents replies to other messages sent from the same phone number from triggering the bot.
-
-Image attachments are read from both the triggering message and the message it quotes. Quoted images are resolved from attachment metadata stored when the original message was received, with the quoted thumbnail as a fallback. Images are passed to DeepSeek as base64 data URLs.
-
-Vision requires `DEEPSEEK_MODEL=deepseek-flash` (the default). `deepseek-v4-pro` does not support images. Supported formats are JPEG, PNG, GIF, and WebP. The Signal API must also be running in `json-rpc` mode with attachment downloads enabled, which is the default unless `JSON_RPC_IGNORE_ATTACHMENTS=true` is set.
-
-# Improvements
-## Web Search
-DeepSeek does not include the Google Search tool that Gemini had. Search could be added back with an external search API and DeepSeek tool calling.
+- `/history <n>` — recent messages sent to the AI (default 20, max 200)
+- `/relevant <n>` — similar messages sent to the AI (default 10, max 200)
+- `/system-prompt <prompt>` — set or view the per-chat system prompt
+- `/settings` — show the current chat settings
+- `/reset` — restore default chat settings
+- `/allow <phone>` — allow a phone number to use agent sandbox tools (admin only; accepts local formats like `6475551234` or E.164 `+16475551234`)
+- `/disallow <phone>` — remove a phone number from agent tools (admin only; cannot remove `PHONE_NUMBER`)
+- `/allowed` — list phone numbers on the agent allowlist
+- `/sandbox` — check sandbox container status and disk/CPU/memory limits (allowlisted users)
+- `/sandbox-reset` — wipe files in the sandbox workspace (admin only)
+- `/agent-log [1-5]` — show recent agent thoughts, tool calls, and results directly in Signal (allowlisted users; also streamed live to `docker logs -f signal-agent-sandbox` and `signal-bot.log`)
+- `/help` — list available commands
+- `/ping` — check whether the bot is online
