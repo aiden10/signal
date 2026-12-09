@@ -1,6 +1,7 @@
 FROM debian:bookworm-slim
 
-ENV DEBIAN_FRONTEND=noninteractive
+ENV DEBIAN_FRONTEND=noninteractive \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     bash \
@@ -27,6 +28,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     unzip \
     wget \
     zip \
+ && pip3 install --no-cache-dir --break-system-packages playwright \
+ && playwright install chromium \
+ && playwright install-deps chromium \
+ && chmod -R a+rX /ms-playwright \
  && rm -rf /var/lib/apt/lists/*
 
 RUN useradd -m -u 1000 -s /bin/bash agent \

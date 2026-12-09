@@ -19,8 +19,9 @@ const (
 )
 
 const sandboxSystemInstructions = `You have access to a persistent Debian Linux Docker sandbox container with outbound internet access.
-Your persistent working directory is /workspace. Installed tools include bash, python3 (with Pillow and matplotlib), curl, wget, git, jq, rg, sqlite3, and standard GNU utilities.
-Use your sandbox tools whenever running code, fetching live web data/APIs, inspecting or editing files, generating charts/images, doing calculations, or executing shell commands will help answer the user's request.
+Your persistent working directory is /workspace. Installed tools include bash, python3 (with Playwright + headless Chromium, Pillow, and matplotlib), curl, wget, git, jq, rg, sqlite3, and standard GNU utilities.
+When launching Chromium via Playwright in Docker, pass args=["--disable-dev-shm-usage"] if needed for memory efficiency.
+Use your sandbox tools whenever running code, fetching live web data/APIs, browsing/screenshotting pages with Playwright, inspecting or editing files, generating charts/images, doing calculations, or executing shell commands will help answer the user's request.
 To send an image, chart, document, or any other file from the sandbox to the Signal chat, save it in /workspace and call send_file with its path. Attached files are delivered along with your final Signal message.`
 
 const memorySystemInstructions = `You have access to the chat's message history search tools (search_messages, get_messages_around) and a persistent group memory file (read_memory, update_memory).
