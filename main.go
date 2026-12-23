@@ -39,6 +39,15 @@ func loadDotEnv(path string) error {
 	return nil
 }
 
+func envString(keys ...string) string {
+	for _, key := range keys {
+		if val := strings.TrimSpace(os.Getenv(key)); val != "" {
+			return val
+		}
+	}
+	return ""
+}
+
 func envInt(key string, fallback int) int {
 	raw := strings.TrimSpace(os.Getenv(key))
 	if raw == "" {
@@ -118,7 +127,7 @@ func main() {
 	ctx := context.Background()
 	llmProvider, err := llm.NewLLMProvider(ctx, llm.Config{
 		GeminiAPIKey:  os.Getenv("GEMINI_API_KEY"),
-		ChatModel:     os.Getenv("GEMINI_MODEL"),
+		ChatModel:     envString("LLM_MODEL", "GEMINI_MODEL"),
 		ThinkingLevel: os.Getenv("GEMINI_THINKING_LEVEL"),
 		MaxAgentSteps: envInt("AGENT_MAX_STEPS", llm.DefaultMaxAgentSteps),
 		Sandbox:       sb,

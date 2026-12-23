@@ -20,13 +20,23 @@ if ! docker info >/dev/null 2>&1; then
   fi
 fi
 
+redact_secrets() {
+  sed -E \
+    -e 's/AIza[0-9A-Za-z_-]{10,}/[REDACTED_KEY]/g' \
+    -e 's/sk-[A-Za-z0-9_-]{10,}/[REDACTED_KEY]/g' \
+    -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED_TOKEN]/g' \
+    -e 's/([A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD)[A-Za-z0-9_]*=)[^[:space:]]+/\1[REDACTED]/gI' \
+    -e 's/("?(api[_-]?key|token|secret|password)"?[[:space:]]*[:=][[:space:]]*"?)[^"[:space:],}]+/\1[REDACTED]/gI' \
+    -e 's/\+[0-9]{7,15}/[REDACTED_PHONE]/g'
+}
+
 dump_container_diagnostics() {
   echo "--- Sandbox container diagnostics ---" >&2
   "${DOCKER_CMD[@]}" container inspect --format \
     'status={{.State.Status}} running={{.State.Running}} restarting={{.State.Restarting}} exit={{.State.ExitCode}} oom={{.State.OOMKilled}} error={{.State.Error}}' \
-    "${CONTAINER_NAME}" >&2 || true
+    "${CONTAINER_NAME}" 2>/dev/null | redact_secrets >&2 || true
   echo "--- Sandbox container logs ---" >&2
-  "${DOCKER_CMD[@]}" logs --tail 30 "${CONTAINER_NAME}" >&2 || true
+  "${DOCKER_CMD[@]}" logs --tail 30 "${CONTAINER_NAME}" 2>&1 | redact_secrets >&2 || true
 }
 
 echo "Building sandbox image ${IMAGE_NAME}..."

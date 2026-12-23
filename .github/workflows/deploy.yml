@@ -120,20 +120,64 @@ jobs:
           fi
           mv -f "$APP_DIR/signal-bot.new" "$APP_DIR/signal-bot"
 
+          LOG_START_BYTES=0
+          if [ -f "$LOG_FILE" ]; then
+            LOG_START_BYTES=$(wc -c < "$LOG_FILE")
+          fi
+
+          session_alive() {
+            tmux has-session -t "$SESSION" 2>/dev/null \
+              && ! tmux list-panes -t "$SESSION" -F '#{pane_dead}' | grep -q '^1$'
+          }
+
           stop_and_start() {
             tmux kill-session -t "$SESSION" 2>/dev/null || true
             tmux new-session -d -s "$SESSION" \
               "cd '$APP_DIR' && ${BOT_DOCKER_ENV}exec ./signal-bot >> '$LOG_FILE' 2>&1" || true
           }
 
-          stop_and_start
-          sleep 3
+          redact_secrets() {
+            sed -E \
+              -e 's/AIza[0-9A-Za-z_-]{10,}/[REDACTED_KEY]/g' \
+              -e 's/sk-[A-Za-z0-9_-]{10,}/[REDACTED_KEY]/g' \
+              -e 's/(Bearer )[A-Za-z0-9._~+\/-]+/\1[REDACTED_TOKEN]/g' \
+              -e 's/([A-Za-z0-9_]*(KEY|TOKEN|SECRET|PASSWORD)[A-Za-z0-9_]*=)[^[:space:]]+/\1[REDACTED]/gI' \
+              -e 's/("?(api[_-]?key|token|secret|password)"?[[:space:]]*[:=][[:space:]]*"?)[^"[:space:],}]+/\1[REDACTED]/gI' \
+              -e 's/\+[0-9]{7,15}/[REDACTED_PHONE]/g'
+          }
 
-          if ! tmux has-session -t "$SESSION" 2>/dev/null \
-            || tmux list-panes -t "$SESSION" -F '#{pane_dead}' | grep -q '^1$'; then
-            echo "New bot process failed to stay running"
-            tail -n 30 "$LOG_FILE" 2>/dev/null \
-              | sed -E 's/AIza[0-9A-Za-z_-]{10,}/[REDACTED_KEY]/g; s/\+[0-9]{7,15}/[REDACTED_PHONE]/g' || true
+          print_new_logs() {
+            tail -c +$((LOG_START_BYTES + 1)) "$LOG_FILE" 2>/dev/null \
+              | tail -n 30 \
+              | redact_secrets || true
+          }
+
+          stop_and_start
+
+          # Quick smoke test: process stays alive and connects to the Signal websocket.
+          SMOKE_TIMEOUT="${SMOKE_TIMEOUT:-30}"
+          SMOKE_OK=0
+          SMOKE_DEADLINE=$(( $(date +%s) + SMOKE_TIMEOUT ))
+          while [ "$(date +%s)" -lt "$SMOKE_DEADLINE" ]; do
+            if ! session_alive; then
+              break
+            fi
+            if [ -f "$LOG_FILE" ] \
+              && tail -c +$((LOG_START_BYTES + 1)) "$LOG_FILE" \
+                | grep -F "connected to signal websocket" >/dev/null; then
+              SMOKE_OK=1
+              break
+            fi
+            sleep 1
+          done
+
+          if [ "$SMOKE_OK" != "1" ]; then
+            if session_alive; then
+              echo "Smoke test failed: bot did not connect to the Signal websocket within ${SMOKE_TIMEOUT}s"
+            else
+              echo "Smoke test failed: new bot process failed to stay running"
+            fi
+            print_new_logs
             echo "Rolling back to $PREVIOUS_COMMIT"
             git reset --hard "$PREVIOUS_COMMIT"
 
@@ -148,5 +192,6 @@ jobs:
           fi
 
           rm -f "$APP_DIR/signal-bot.previous"
+          echo "Smoke test passed (bot connected to Signal websocket)"
           echo "Deployed $(git rev-parse --short HEAD) to tmux session $SESSION"
           REMOTE_SCRIPT
