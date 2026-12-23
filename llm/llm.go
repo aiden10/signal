@@ -14,7 +14,7 @@ import (
 )
 
 const (
-	DefaultChatModel      = "gemini-4-hydrogen"
+	DefaultChatModel      = "gemini-helium"
 	DefaultThinkingLevel  = genai.ThinkingLevelLow
 	DefaultMaxAgentSteps  = 12
 	maxPromptMemoryBytes  = 12000

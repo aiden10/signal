@@ -33,6 +33,13 @@ func waitForTunnel(addr string, timeout time.Duration) error {
     return fmt.Errorf("tunnel at %s did not become ready in time", addr)
 }
 
+func testChatModel() string {
+    if model := strings.TrimSpace(os.Getenv("LLM_MODEL")); model != "" {
+        return model
+    }
+    return os.Getenv("GEMINI_MODEL")
+}
+
 func TestMain(m *testing.M) {
     if err := godotenv.Load("../.env"); err != nil {
         log.Fatal("Error loading .env: ", err)
@@ -94,7 +101,7 @@ func newTestSuite(t *testing.T) *TestSuite {
     allowlist := handlers.NewAllowlistHandler(database, phone)
     llmProvider, err := llm.NewLLMProvider(ctx, llm.Config{
         GeminiAPIKey:  os.Getenv("GEMINI_API_KEY"),
-        ChatModel:     os.Getenv("GEMINI_MODEL"),
+        ChatModel:     testChatModel(),
         ThinkingLevel: os.Getenv("GEMINI_THINKING_LEVEL"),
         Memory:        database,
         Usage:         database,

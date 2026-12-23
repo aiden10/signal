@@ -56,7 +56,7 @@ GEMINI_API_KEY=your_gemini_api_key
 ```
 
 Optional overrides (all have sensible defaults):
-- `GEMINI_MODEL` (default `gemini-4-hydrogen`)
+- `LLM_MODEL` (default `gemini-helium`)
 - `GEMINI_THINKING_LEVEL` (default `low`; supports `low`, `medium`, `high`, `xhigh`, `off`)
 - `MONTHLY_BUDGET_USD` (default `10.0`)
 - `AGENT_MAX_STEPS` (default `12`)

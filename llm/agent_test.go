@@ -234,8 +234,8 @@ func TestAgentLoopCapsStepsAndSummarizes(t *testing.T) {
 }
 
 func TestDefaultModelAndThinkingLevelParsing(t *testing.T) {
-	if DefaultChatModel != "gemini-4-hydrogen" {
-		t.Errorf("DefaultChatModel = %q, want gemini-4-hydrogen", DefaultChatModel)
+	if DefaultChatModel != "gemini-helium" {
+		t.Errorf("DefaultChatModel = %q, want gemini-helium", DefaultChatModel)
 	}
 
 	tests := []struct {

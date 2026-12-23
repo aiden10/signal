@@ -20,6 +20,14 @@ var knownModelPricing = []struct {
 	pricing ModelPricing
 }{
 	{
+		prefix: "gemini-helium",
+		pricing: ModelPricing{
+			InputPerMillion:       1.50,
+			CachedInputPerMillion: 0.075,
+			OutputPerMillion:      7.50,
+		},
+	},
+	{
 		prefix: "gemini-4-hydrogen",
 		pricing: ModelPricing{
 			InputPerMillion:       1.50,
